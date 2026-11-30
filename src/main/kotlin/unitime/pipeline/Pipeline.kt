@@ -57,23 +57,23 @@ import kotlin.io.path.writeText
 object Pipeline {
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
-    fun runInspect(apkRaw: String) {
+    fun runInspect(apkRaw: String, jsonLog: Boolean = false) {
         try {
             val opts = DecodeOptions(apkPath = apkRaw)
             val apk = InputValidator.resolveAndValidate(apkRaw, opts.maxSize)
             val summary = ZipInspector.inspect(apk)
-            println("File: ${apk.fileName}")
-            println("Size: ${java.nio.file.Files.size(apk)}")
-            println("SHA-256: ${Hash.sha256(apk)}")
-            println("Entries: ${summary.entryCount}")
-            println("DEX files: ${summary.dexFiles}")
-            println("Native ABIs: ${summary.nativeAbis}")
-            println("Has manifest: ${summary.hasManifest}")
-            println("Has resources.arsc: ${summary.hasResourcesArsc}")
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "File: ${apk.fileName}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "Size: ${java.nio.file.Files.size(apk)}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "SHA-256: ${Hash.sha256(apk)}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "Entries: ${summary.entryCount}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "DEX files: ${summary.dexFiles}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "Native ABIs: ${summary.nativeAbis}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "Has manifest: ${summary.hasManifest}", null, null, null, null)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "inspect", "Has resources.arsc: ${summary.hasResourcesArsc}", null, null, null, null)
         } catch (e: UnitimeError) {
-            System.err.println(e.message); kotlin.system.exitProcess(e.exitCode)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "ERROR", "inspect", e.message ?: "unknown", e::class.simpleName, e.message, null, null); kotlin.system.exitProcess(e.exitCode)
         } catch (e: Exception) {
-            System.err.println(e.message); kotlin.system.exitProcess(1)
+            unitime.logging.JsonLogger.emit(jsonLog, false, "ERROR", "inspect", e.message ?: "unknown", e::class.simpleName, e.message, null, null); kotlin.system.exitProcess(1)
         }
     }
 
@@ -349,7 +349,7 @@ object Pipeline {
             }
             // write manifest.json
             target.resolve("metadata").createDirectories()
-            target.resolve("metadata/manifest.json").writeText(json.encodeToString(ManifestMetadata.serializer(), manifestMeta))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/manifest.json"), json.encodeToString(ManifestMetadata.serializer(), manifestMeta))
 
             // Native libraries metadata
             val nativeLibs = mutableListOf<NativeLibInfo>()
@@ -360,7 +360,7 @@ object Pipeline {
                     nativeLibs.add(NativeLibInfo(abi, f.name, f.length(), Hash.sha256(f)))
                 }
             }
-            target.resolve("metadata/native_libraries.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(NativeLibInfo.serializer()), nativeLibs))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/native_libraries.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(NativeLibInfo.serializer()), nativeLibs))
 
             // Java decompilation
             if (!opts.noSource && jadx != null) {
@@ -407,72 +407,72 @@ object Pipeline {
                 createdAt = Instant.now().toString(),
                 unitimeVersion = Version.value,
             )
-            target.resolve("metadata/apk.json").writeText(json.encodeToString(ApkMetadata.serializer(), apkMeta))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/apk.json"), json.encodeToString(ApkMetadata.serializer(), apkMeta))
 
             val checksums = Checksums(apkSha256 = apkSha)
-            target.resolve("metadata/checksums.json").writeText(json.encodeToString(Checksums.serializer(), checksums))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/checksums.json"), json.encodeToString(Checksums.serializer(), checksums))
 
             val toolVersions = ToolVersions(apktool = apktool.version, jadx = jadx?.version, unitime = Version.value)
-            target.resolve("metadata/tool_versions.json").writeText(json.encodeToString(ToolVersions.serializer(), toolVersions))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/tool_versions.json"), json.encodeToString(ToolVersions.serializer(), toolVersions))
 
             state.markStageStarted("analysis")
             // File index
             val fileIndex = buildFileIndex(target)
             target.resolve("analysis").createDirectories()
-            target.resolve("analysis/file_index.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FileIndexEntry.serializer()), fileIndex))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/file_index.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FileIndexEntry.serializer()), fileIndex))
 
             // Class index (from source/java file paths)
             val classIndex = buildClassIndex(target, dexFiles)
-            target.resolve("analysis/class_index.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ClassIndexEntry.serializer()), classIndex))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/class_index.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ClassIndexEntry.serializer()), classIndex))
 
             val methodIndex = buildMethodIndex(target, warnings)
-            target.resolve("analysis/method_index.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(MethodIndexEntry.serializer()), methodIndex))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/method_index.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(MethodIndexEntry.serializer()), methodIndex))
 
             val fieldIndex = buildFieldIndex(target, warnings)
-            target.resolve("analysis/field_index.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FieldIndexEntry.serializer()), fieldIndex))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/field_index.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FieldIndexEntry.serializer()), fieldIndex))
 
             // Dependency analysis
             val deps = DependencyAnalyzer.analyze(classIndex.map { it.fqn })
-            target.resolve("analysis/dependency.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DependencyEntry.serializer()), deps))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/dependency.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DependencyEntry.serializer()), deps))
 
             // Resource relationships
             val resRels = ResourceReferenceAnalyzer.analyze(target)
-            target.resolve("analysis/resource_relationships.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResourceRelationship.serializer()), resRels))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/resource_relationships.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResourceRelationship.serializer()), resRels))
 
             // Network security analysis
             val netSec = NetworkSecurityAnalyzer.analyze(target)
-            target.resolve("analysis/network_security.json").writeText(json.encodeToString(NetworkSecurityConfig.serializer(), netSec))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/network_security.json"), json.encodeToString(NetworkSecurityConfig.serializer(), netSec))
 
             // Package hierarchy
             val pkgHierarchy = buildPackageHierarchy(classIndex)
-            target.resolve("analysis/package_hierarchy.json").writeText(json.encodeToString(pkgHierarchy))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/package_hierarchy.json"), json.encodeToString(pkgHierarchy))
 
             // Resource index
             val resIndex = buildResourceIndex(target)
-            target.resolve("analysis/resource_index.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResourceIndexEntry.serializer()), resIndex))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/resource_index.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ResourceIndexEntry.serializer()), resIndex))
 
             // DEX mapping
             val dexMapping = dexFiles.map { d -> DexMappingEntry(d, smaliDir = "smali/$d", sourceCount = countFiles(target.resolve("source/java"))) }
-            target.resolve("analysis/dex_mapping.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DexMappingEntry.serializer()), dexMapping))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/dex_mapping.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DexMappingEntry.serializer()), dexMapping))
 
             // DEX cross-reference
             val (classRels, methodRefs, fieldRefs) = DexCrossReference.analyze(target.resolve("dex").toFile())
-            target.resolve("analysis/class_relationships.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ClassRelationship.serializer()), classRels))
-            target.resolve("analysis/method_references.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(MethodReferenceEntry.serializer()), methodRefs))
-            target.resolve("analysis/field_references.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FieldReferenceEntry.serializer()), fieldRefs))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/class_relationships.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ClassRelationship.serializer()), classRels))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/method_references.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(MethodReferenceEntry.serializer()), methodRefs))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/field_references.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(FieldReferenceEntry.serializer()), fieldRefs))
 
             val (callGraph, unresolved) = CallGraphAnalyzer.build(methodRefs, classRels.map { it.className }.toSet())
-            target.resolve("analysis/call_graph.json").writeText(json.encodeToString(CallGraph.serializer(), callGraph))
-            target.resolve("analysis/unresolved_references.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(UnresolvedReference.serializer()), unresolved))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/call_graph.json"), json.encodeToString(CallGraph.serializer(), callGraph))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/unresolved_references.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(UnresolvedReference.serializer()), unresolved))
 
             // Strings analysis
             val strings = StringAnalyzer.analyze(target)
-            target.resolve("analysis/strings.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(StringFinding.serializer()), strings))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/strings.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(StringFinding.serializer()), strings))
 
             // Security analysis
             val rawManifest = target.resolve("manifest/AndroidManifest.xml").toFile().let { if (it.exists()) it.readText() else null }
             val security = SecurityAnalyzer.analyze(manifestMeta, rawManifest)
-            target.resolve("analysis/security.json").writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SecurityFinding.serializer()), security))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/security.json"), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SecurityFinding.serializer()), security))
 
             // AI context export
             val aiCtx = AiContextExporter.build(
@@ -484,7 +484,7 @@ object Pipeline {
                 dependencies = deps.map { it.namespace },
                 security = security.map { it.title },
             )
-            target.resolve("analysis/ai_context.json").writeText(json.encodeToString(AiContext.serializer(), aiCtx))
+            unitime.util.AtomicFiles.writeText(target.resolve("analysis/ai_context.json"), json.encodeToString(AiContext.serializer(), aiCtx))
 
             // project.json
             val manifestExists = target.resolve("manifest/AndroidManifest.xml").toFile().exists()
@@ -530,7 +530,7 @@ object Pipeline {
             avail["fieldIndex"] = if (fieldIndex.isNotEmpty()) "available" else "empty"
             avail["dependency"] = if (classIndex.isNotEmpty()) "available" else "skipped_no_classes"
             avail["jadx"] = if (jadx != null) "available" else "unavailable"
-            target.resolve("metadata/analysis_availability.json").writeText(json.encodeToString(avail))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/analysis_availability.json"), json.encodeToString(avail))
             state.markStageCompleted("metadata")
 
             state.markStageCompleted("analysis")
@@ -548,7 +548,7 @@ object Pipeline {
                 skippedStages = skippedStages,
                 warnings = warnings,
             )
-            target.resolve("metadata/reconstruction.json").writeText(json.encodeToString(ReconstructionStatus.serializer(), recon))
+            unitime.util.AtomicFiles.writeText(target.resolve("metadata/reconstruction.json"), json.encodeToString(ReconstructionStatus.serializer(), recon))
 
             // report
             state.markStageStarted("report")
@@ -556,7 +556,7 @@ object Pipeline {
             state.markStageCompleted("report")
 
             // warnings.log
-            target.resolve("reports/warnings.log").writeText(warnings.joinToString("\n"))
+            unitime.util.AtomicFiles.writeText(target.resolve("reports/warnings.log"), warnings.joinToString("\n"))
 
             // state update
             for (s in completedStages) state.markCompleted(s)
@@ -780,6 +780,6 @@ object Pipeline {
         sb.appendLine("## Failed stages")
         if (failed.isEmpty()) sb.appendLine("None") else failed.forEach { sb.appendLine("- $it") }
         root.resolve("reports").createDirectories()
-        root.resolve("reports/reconstruction_report.md").writeText(sb.toString())
+        unitime.util.AtomicFiles.writeText(root.resolve("reports/reconstruction_report.md"), sb.toString())
     }
 }

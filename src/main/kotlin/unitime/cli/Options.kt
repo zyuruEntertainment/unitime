@@ -78,8 +78,9 @@ class DecodeCommand : CliktCommand(name = "decode") {
 
 class InspectCommand : CliktCommand(name = "inspect") {
     private val apk by argument()
+    private val jsonLog by option("--json-log").flag()
     override fun run() {
-        unitime.pipeline.Pipeline.runInspect(apk)
+        unitime.pipeline.Pipeline.runInspect(apk, jsonLog)
     }
 }
 
