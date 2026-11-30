@@ -6,6 +6,7 @@ import unitime.cli.AnalyzeCommand
 import unitime.cli.CompareCommand
 import unitime.cli.SearchCommand
 import unitime.cli.InspectCommand
+import unitime.cli.VersionCommand
 
 fun runClikt(cmd: Any, args: Array<String>) {
     val cls = Class.forName("com.github.ajalt.clikt.core.CoreCliktCommandKt")
@@ -25,7 +26,10 @@ fun main(args: Array<String>) {
         "analyze" -> runClikt(AnalyzeCommand(), args.drop(1).toTypedArray())
         "compare" -> runClikt(CompareCommand(), args.drop(1).toTypedArray())
         "search" -> runClikt(SearchCommand(), args.drop(1).toTypedArray())
-        "version" -> println("UniTime ${Version.value}")
+        "version" -> {
+            if (args.drop(1).contains("--json-log")) runClikt(unitime.cli.VersionCommand(), args.drop(1).toTypedArray())
+            else println("UniTime ${Version.value}")
+        }
         "--version" -> println("UniTime ${Version.value}")
         "help", "--help", "-h" -> println("Usage: unitime [decode|inspect|info|version|help] [options] <apk>")
         else -> runClikt(DecodeCommand(), args)
