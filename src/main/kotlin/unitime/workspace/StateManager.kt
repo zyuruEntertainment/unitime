@@ -27,6 +27,7 @@ data class StateData(
     val stages: Map<String, StageState> = emptyMap(),
     val inputApk: String? = null,
     val outputRoot: String? = null,
+    val inputApkSha256: String? = null,
 )
 
 class StateManager(private val stateFile: Path) {
@@ -35,6 +36,7 @@ class StateManager(private val stateFile: Path) {
 
     var inputApk: String? get() = data.inputApk; set(v) { data = data.copy(inputApk = v) }
     var outputRoot: String? get() = data.outputRoot; set(v) { data = data.copy(outputRoot = v) }
+    var inputApkSha256: String? get() = data.inputApkSha256; set(v) { data = data.copy(inputApkSha256 = v) }
 
     fun load() {
         if (stateFile.exists()) {
@@ -65,6 +67,16 @@ class StateManager(private val stateFile: Path) {
         val updated = st.copy(status = "completed", completedAt = now, durationMs = dur, error = null, skipReason = null, skipClassification = null)
         val completed = (data.completed + stage).distinct()
         data = data.copy(completed = completed, failed = data.failed - stage, skipped = data.skipped - stage, stages = data.stages + (stage to updated))
+        persistAtomic()
+    }
+
+    fun resetStage(stage: String) {
+        data = data.copy(
+            completed = data.completed - stage,
+            failed = data.failed - stage,
+            skipped = data.skipped - stage,
+            stages = data.stages - stage,
+        )
         persistAtomic()
     }
 

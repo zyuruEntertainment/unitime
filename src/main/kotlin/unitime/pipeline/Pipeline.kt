@@ -44,6 +44,7 @@ import unitime.tools.ToolDetector
 import unitime.util.Hash
 import unitime.validation.InputValidator
 import unitime.workspace.StateManager
+import unitime.workspace.StageValidator
 import unitime.workspace.WorkspaceManager
 import java.nio.file.Path
 import java.io.File
@@ -162,10 +163,6 @@ object Pipeline {
             shutdownHook = hook
             Runtime.getRuntime().addShutdownHook(hook)
 
-            if (opts.resume) {
-                // validate apk checksum matches? skip strict
-            }
-
             val tempDir = WorkspaceManager.tempDir(opts.tempDir)
 
 
@@ -173,6 +170,45 @@ object Pipeline {
             val originalApk = target.resolve("original").resolve(apk.fileName.toString())
             java.nio.file.Files.copy(apk, originalApk, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             val apkSha = Hash.sha256(apk)
+            state.inputApkSha256 = apkSha
+            if (opts.resume) {
+                // APK identity validation
+                val storedSha = state.inputApkSha256
+                if (storedSha != null && storedSha != apkSha) {
+                    emit("WARN", "resume", "APK checksum mismatch; resetting all stages", null, null, null, null)
+                    for (st in state.completedStages()) state.resetStage(st)
+                }
+                // Artifact validation + dependency invalidation
+                val dependents = mapOf(
+                    "extraction" to listOf("manifest","resources","assets","native","dex","smali","jadx","metadata","analysis","report"),
+                    "apktool" to listOf("manifest","resources","assets","native","smali"),
+                    "manifest" to listOf("metadata","analysis","report"),
+                    "dex" to listOf("smali","jadx","analysis"),
+                    "jadx" to listOf("analysis"),
+                    "metadata" to listOf("report","analysis"),
+                    "analysis" to listOf("report"),
+                )
+                val invalid = mutableSetOf<String>()
+                for (st in state.completedStages()) {
+                    val skipped = state.skippedStages().contains(st)
+                    if (!StageValidator.validate(st, target, skipped)) {
+                        invalid.add(st)
+                    }
+                }
+                // propagate downstream
+                val toReset = mutableSetOf<String>()
+                fun collect(s: String) {
+                    if (toReset.contains(s)) return
+                    toReset.add(s)
+                    dependents[s]?.forEach { collect(it) }
+                }
+                for (s in invalid) collect(s)
+                for (s in toReset) {
+                    if (state.completedStages().contains(s)) state.resetStage(s)
+                }
+            }
+
+
 
             // ZIP inspect
             val zipSummary = ZipInspector.inspect(apk)
@@ -189,6 +225,7 @@ object Pipeline {
 
             state.markStageCompleted("extraction")
 
+            state.markStageStarted("dex")
             // DEX list
             val dexFiles = zipSummary.dexFiles
 
@@ -232,12 +269,14 @@ object Pipeline {
                 // fallback: leave binary
             }
 
+            state.markStageStarted("resources")
             // Copy resources
             val decodedRes = decodedRoot.resolve("res")
             if (decodedRes.exists()) {
                 copyDir(decodedRes.toFile(), target.resolve("resources/res").toFile())
             }
 
+            state.markStageStarted("assets")
             // Copy assets
             val decodedAssets = decodedRoot.resolve("assets")
             if (decodedAssets.exists()) {
@@ -246,6 +285,9 @@ object Pipeline {
                 copyDir(target.resolve("original/extracted/assets").toFile(), target.resolve("assets").toFile())
             }
 
+            state.markStageCompleted("resources")
+            state.markStageCompleted("assets")
+            state.markStageStarted("native")
             // Copy native libs
             if (!opts.noNative) {
                 val decodedLib = decodedRoot.resolve("lib")
@@ -260,7 +302,10 @@ object Pipeline {
                 state.markStageSkipped("native", "--no-native flag (intentional)", true)
                 skippedReasons["native"] = "--no-native flag (intentional)"
             }
+            state.markStageCompleted("native")
 
+            state.markStageCompleted("dex")
+            state.markStageStarted("smali")
             // Smali: apktool outputs smali, smali_classes2, ...
             if (!opts.noSmali) {
                 val smaliDirs = decodedRoot.toFile().listFiles()?.filter { it.isDirectory && it.name.startsWith("smali") } ?: emptyList()
@@ -280,6 +325,7 @@ object Pipeline {
                 state.markStageSkipped("smali", "--no-smali flag (intentional)", true)
                 skippedReasons["smali"] = "--no-smali flag (intentional)"
             }
+            if (opts.noSmali) { /* skipped */ } else { state.markStageCompleted("smali") }
 
             // Parse manifest
             state.markStageStarted("manifest")
@@ -369,6 +415,7 @@ object Pipeline {
             val toolVersions = ToolVersions(apktool = apktool.version, jadx = jadx?.version, unitime = Version.value)
             target.resolve("metadata/tool_versions.json").writeText(json.encodeToString(ToolVersions.serializer(), toolVersions))
 
+            state.markStageStarted("analysis")
             // File index
             val fileIndex = buildFileIndex(target)
             target.resolve("analysis").createDirectories()
@@ -473,7 +520,7 @@ object Pipeline {
             )
             // ProjectDescriptor.sourceApk is Map<String,Any?> not serializable by default; need custom. 
             // We'll instead write a manual JSON string.
-            target.resolve("project.json").writeText(json.encodeToString(ProjectDescriptor.serializer(), projectDescriptor))
+            unitime.util.AtomicFiles.writeText(target.resolve("project.json"), json.encodeToString(ProjectDescriptor.serializer(), projectDescriptor))
 
             // Analysis availability metadata
             val avail = mutableMapOf<String, String>()
@@ -485,6 +532,8 @@ object Pipeline {
             avail["jadx"] = if (jadx != null) "available" else "unavailable"
             target.resolve("metadata/analysis_availability.json").writeText(json.encodeToString(avail))
             state.markStageCompleted("metadata")
+
+            state.markStageCompleted("analysis")
 
             // reconstruction status
             status = unitime.util.ReconstructionStatusClassifier.classify(
@@ -502,7 +551,9 @@ object Pipeline {
             target.resolve("metadata/reconstruction.json").writeText(json.encodeToString(ReconstructionStatus.serializer(), recon))
 
             // report
+            state.markStageStarted("report")
             generateReport(target, apkMeta, manifestMeta, dexFiles, nativeLibs, fileIndex, warnings, failedStages, status, apktool, jadx)
+            state.markStageCompleted("report")
 
             // warnings.log
             target.resolve("reports/warnings.log").writeText(warnings.joinToString("\n"))
@@ -512,8 +563,10 @@ object Pipeline {
             for (s in failedStages) state.markFailed(s)
             for (s in skippedStages) state.markSkipped(s, skippedReasons[s] ?: "unknown", s in intentionalSkippedStages)
 
+            state.markStageStarted("cleanup")
             // cleanup temp
             tempDir.toFile().deleteRecursively()
+            state.markStageCompleted("cleanup")
 
             // final summary
             emit("INFO", "summary", "UniTime reconstruction complete.", null, null, null, null)
@@ -532,7 +585,7 @@ object Pipeline {
             status = "failed"
         } catch (e: Exception) {
             emit("ERROR", "error", e.message ?: "unknown", e::class.simpleName, e.message, null, null)
-            e.printStackTrace()
+            emit("ERROR", "exception", e.message ?: "unknown", e::class.simpleName, e.stackTraceToString(), null, null)
             exitCode = 1
             status = "failed"
         } finally {
@@ -702,40 +755,6 @@ object Pipeline {
 
     private fun countFiles(p: Path): Int = p.toFile().walkTopDown().count { it.isFile }
 
-    private fun mapToJsonString(m: Map<String, String>): String =
-        m.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { "\"${it.key}\":\"${it.value}\"" }
-
-    private fun mapToJsonInt(m: Map<String, Int>): String =
-        m.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { "\"${it.key}\":${it.value}" }
-
-    private fun writeProjectJson(root: Path, pd: ProjectDescriptor, apk: Path, apkSha: String) {
-        // Build manually to handle Map<String,Any?>
-        val content = """
-        {
-          "unitimeVersion": "${pd.unitimeVersion}",
-          "projectName": "${pd.projectName}",
-          "sourceApk": {
-            "filename": "${apk.fileName}",
-            "size": ${java.nio.file.Files.size(apk)},
-            "sha256": "$apkSha"
-          },
-          "package": ${pd.packageName?.let { "\"$it\"" } ?: "null"},
-          "versionCode": ${pd.versionCode?.let { "\"$it\"" } ?: "null"},
-          "versionName": ${pd.versionName?.let { "\"$it\"" } ?: "null"},
-          "minSdk": ${pd.minSdk?.let { "\"$it\"" } ?: "null"},
-          "targetSdk": ${pd.targetSdk?.let { "\"$it\"" } ?: "null"},
-          "createdAt": "${pd.createdAt}",
-          "tools": {
-            "apktool": ${pd.tools["apktool"]?.let { "\"$it\"" } ?: "null"},
-            "jadx": ${pd.tools["jadx"]?.let { "\"$it\"" } ?: "null"}
-          },
-          "status": "${pd.status}",
-          "directories": ${mapToJsonString(pd.directories)},
-          "counts": ${mapToJsonInt(pd.counts)}
-        }
-        """.trimIndent()
-        root.resolve("project.json").writeText(content)
-    }
 
     private fun generateReport(root: Path, apkMeta: ApkMetadata, manifestMeta: ManifestMetadata, dexFiles: List<String>, nativeLibs: List<NativeLibInfo>, fileIndex: List<FileIndexEntry>, warnings: List<String>, failed: List<String>, status: String, apktool: unitime.tools.ToolInfo?, jadx: unitime.tools.ToolInfo?) {
         val sb = StringBuilder()
