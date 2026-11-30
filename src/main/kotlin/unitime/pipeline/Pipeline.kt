@@ -89,21 +89,17 @@ object Pipeline {
         var status = "complete"
         var shutdownHook: Thread? = null
         val emit: (String, String, String, String?, String?, String?, String?) -> Unit = { level, event, msg, exType, exMsg, tool, stream ->
-            if (opts.jsonLog) {
-                val ev = unitime.logging.LogEvent(
-                    timestamp = Instant.now().toString(),
-                    level = level,
-                    event = event,
-                    message = msg,
-                    exceptionType = exType,
-                    exceptionMessage = exMsg,
-                    tool = tool,
-                    stream = stream,
-                )
-                println(json.encodeToString(unitime.logging.LogEvent.serializer(), ev))
-            } else if (!opts.quiet) {
-                if (level == "ERROR") System.err.println(msg) else println(msg)
-            }
+            unitime.logging.JsonLogger.emit(
+                jsonLog = opts.jsonLog,
+                quiet = opts.quiet,
+                level = level,
+                event = event,
+                message = msg,
+                exceptionType = exType,
+                exceptionMessage = exMsg,
+                tool = tool,
+                stream = stream,
+            )
         }
         val log: (String) -> Unit = { msg -> emit("INFO", "stage", msg, null, null, null, null) }
 
@@ -182,6 +178,7 @@ object Pipeline {
             val zipSummary = ZipInspector.inspect(apk)
 
             // Safe extraction
+            state.markStageStarted("extraction")
             if (opts.keepRaw) {
                 try {
                     SafeZipExtractor.extractAll(apk, target.resolve("original/extracted"), true)
@@ -189,6 +186,8 @@ object Pipeline {
                     warnings.add("Extraction warning: ${e.message}")
                 }
             }
+
+            state.markStageCompleted("extraction")
 
             // DEX list
             val dexFiles = zipSummary.dexFiles
@@ -283,7 +282,9 @@ object Pipeline {
             }
 
             // Parse manifest
+            state.markStageStarted("manifest")
             val manifestMeta0 = ManifestParser.parse(target.resolve("manifest/AndroidManifest.xml").toFile())
+            state.markStageCompleted("manifest")
             // Augment from apktool.yml (versionCode, versionName, sdk info)
             val apktoolYml = decodedRoot.resolve("apktool.yml").toFile()
             var manifestMeta = manifestMeta0
@@ -345,6 +346,7 @@ object Pipeline {
                 skippedReasons["jadx"] = "--no-source flag (intentional)"
             }
 
+            state.markStageStarted("metadata")
             // Metadata files
             val apkMeta = ApkMetadata(
                 originalFilename = apk.fileName.toString(),
@@ -492,6 +494,7 @@ object Pipeline {
             avail["dependency"] = if (classIndex.isNotEmpty()) "available" else "skipped_no_classes"
             avail["jadx"] = if (jadx != null) "available" else "unavailable"
             target.resolve("metadata/analysis_availability.json").writeText(json.encodeToString(avail))
+            state.markStageCompleted("metadata")
 
             // reconstruction status
             status = unitime.util.ReconstructionStatusClassifier.classify(
