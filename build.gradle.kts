@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "io.unitime"
-version = "0.5.0"
+version = file("src/main/resources/version.properties").readLines().first { it.startsWith("version=") }.substringAfter("=").trim()
 
 repositories {
     mavenCentral()

@@ -398,17 +398,7 @@ object Pipeline {
 
             // Package hierarchy
             val pkgHierarchy = buildPackageHierarchy(classIndex)
-            val ph = StringBuilder("{")
-            var first = true
-            for ((k,v) in pkgHierarchy) {
-                if (!first) ph.append(",")
-                first = false
-                ph.append("\"").append(k).append("\":[")
-                ph.append(v.joinToString(",") { "\"$it\"" })
-                ph.append("]")
-            }
-            ph.append("}")
-            target.resolve("analysis/package_hierarchy.json").writeText(ph.toString())
+            target.resolve("analysis/package_hierarchy.json").writeText(json.encodeToString(pkgHierarchy))
 
             // Resource index
             val resIndex = buildResourceIndex(target)
@@ -483,7 +473,7 @@ object Pipeline {
             )
             // ProjectDescriptor.sourceApk is Map<String,Any?> not serializable by default; need custom. 
             // We'll instead write a manual JSON string.
-            writeProjectJson(target, projectDescriptor, apk, apkSha)
+            target.resolve("project.json").writeText(json.encodeToString(ProjectDescriptor.serializer(), projectDescriptor))
 
             // Analysis availability metadata
             val avail = mutableMapOf<String, String>()
