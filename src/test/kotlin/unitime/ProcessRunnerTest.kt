@@ -48,3 +48,11 @@ class ProcessRunnerTest {
         assertTrue(r.stderr.contains("ERR"))
     }
 }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(10)
+    fun processTreeTerminated() {
+        // spawn a parent that spawns a child sleeper
+        val r = ProcessRunner.run(listOf("bash", "-c", "sleep 30 & wait"), timeoutSeconds = 1)
+        assertTrue(r.timedOut)
+    }

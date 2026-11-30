@@ -92,7 +92,10 @@ class InfoCommand : CliktCommand(name = "info") {
 }
 
 class VersionCommand : CliktCommand(name = "version") {
-    override fun run() { println("UniTime ${unitime.Version.value}") }
+    private val jsonLog by option("--json-log").flag()
+    override fun run() {
+        unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "version", "UniTime ${unitime.Version.value}", null, null, null, null)
+    }
 }
 
 class HelpCommand : CliktCommand(name = "help") {
@@ -110,6 +113,7 @@ class SearchCommand : com.github.ajalt.clikt.core.CliktCommand(name = "search") 
     private val projectDir by argument()
     private val keyword by argument()
     private val caseSensitive by option("--case-sensitive").flag()
+    private val jsonLog by option("--json-log").flag()
     override fun run() {
         val root = java.io.File(projectDir)
         val needle = if (caseSensitive) keyword else keyword.lowercase()
@@ -117,24 +121,24 @@ class SearchCommand : com.github.ajalt.clikt.core.CliktCommand(name = "search") 
             val hay = if (caseSensitive) s else s.lowercase()
             return hay.contains(needle)
         }
-        // classes
+        fun emit(msg: String) {
+            unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "search", msg, null, null, null, null)
+        }
         val classesFile = java.io.File(root, "analysis/class_index.json")
         if (classesFile.exists()) {
-            val txt = classesFile.readText()
-            // naive: print lines containing keyword
-            txt.lines().filter { match(it) }.take(50).forEach { println("CLASS: $it") }
+            classesFile.readText().lines().filter { match(it) }.take(50).forEach { emit("CLASS: $it") }
         }
         val methodsFile = java.io.File(root, "analysis/method_index.json")
         if (methodsFile.exists()) {
-            methodsFile.readText().lines().filter { match(it) }.take(50).forEach { println("METHOD: $it") }
+            methodsFile.readText().lines().filter { match(it) }.take(50).forEach { emit("METHOD: $it") }
         }
         val stringsFile = java.io.File(root, "analysis/strings.json")
         if (stringsFile.exists()) {
-            stringsFile.readText().lines().filter { match(it) }.take(50).forEach { println("STRING: $it") }
+            stringsFile.readText().lines().filter { match(it) }.take(50).forEach { emit("STRING: $it") }
         }
         val filesFile = java.io.File(root, "analysis/file_index.json")
         if (filesFile.exists()) {
-            filesFile.readText().lines().filter { match(it) }.take(50).forEach { println("FILE: $it") }
+            filesFile.readText().lines().filter { match(it) }.take(50).forEach { emit("FILE: $it") }
         }
     }
 }
@@ -142,6 +146,7 @@ class SearchCommand : com.github.ajalt.clikt.core.CliktCommand(name = "search") 
 class CompareCommand : com.github.ajalt.clikt.core.CliktCommand(name = "compare") {
     private val apkA by argument()
     private val apkB by argument()
+    private val jsonLog by option("--json-log").flag()
     override fun run() {
         val work = java.io.File(System.getProperty("java.io.tmpdir"), "unitime-compare-${java.util.UUID.randomUUID()}")
         work.mkdirs()
@@ -173,7 +178,7 @@ class CompareCommand : com.github.ajalt.clikt.core.CliktCommand(name = "compare"
         md.appendLine("Added: ${res.resourceChanges["added"]?.size}")
         md.appendLine("Removed: ${res.resourceChanges["removed"]?.size}")
         java.io.File("comparison.md").writeText(md.toString())
-        println("Comparison written to comparison.json and comparison.md")
+        unitime.logging.JsonLogger.emit(jsonLog, false, "INFO", "compare", "Comparison written to comparison.json and comparison.md", null, null, null, null)
         work.deleteRecursively()
     }
 }
