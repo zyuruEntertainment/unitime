@@ -39,3 +39,4 @@ class StateManagerTest {
         assertTrue(sm.skippedStages().isEmpty())
     }
 }
+

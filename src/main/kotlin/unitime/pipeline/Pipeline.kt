@@ -88,15 +88,24 @@ object Pipeline {
         var outputRoot: Path? = null
         var status = "complete"
         var shutdownHook: Thread? = null
-        val esc: (String) -> String = { m -> m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") }
-        val emit: (String, String, String) -> Unit = { level, event, msg ->
+        val emit: (String, String, String, String?, String?, String?, String?) -> Unit = { level, event, msg, exType, exMsg, tool, stream ->
             if (opts.jsonLog) {
-                println("""{"timestamp":"${Instant.now()}","level":"$level","event":"$event","message":"${esc(msg)}"}""")
+                val ev = unitime.logging.LogEvent(
+                    timestamp = Instant.now().toString(),
+                    level = level,
+                    event = event,
+                    message = msg,
+                    exceptionType = exType,
+                    exceptionMessage = exMsg,
+                    tool = tool,
+                    stream = stream,
+                )
+                println(json.encodeToString(unitime.logging.LogEvent.serializer(), ev))
             } else if (!opts.quiet) {
                 if (level == "ERROR") System.err.println(msg) else println(msg)
             }
         }
-        val log: (String) -> Unit = { msg -> emit("INFO", "stage", msg) }
+        val log: (String) -> Unit = { msg -> emit("INFO", "stage", msg, null, null, null, null) }
 
         try {
             val config = ConfigLoader.load(opts.config)
@@ -193,11 +202,12 @@ object Pipeline {
 
             // Stage: Apktool decode (manifest + resources + smali)
             val apktoolOut = tempDir.resolve("apktool-out")
+            if (!state.isCompleted("apktool")) state.markStageStarted("apktool")
             val apktoolResult = if (state.isCompleted("apktool")) {
                 // trust if exists
                 null
             } else {
-                ApktoolRunner.decode(apktool!!.path, apk.toFile(), apktoolOut.toFile(), log)
+                ApktoolRunner.decode(apktool!!.path, apk.toFile(), apktoolOut.toFile(), log, onStdoutLine = { line -> emit("INFO","apktool_stdout",line,null,null,"apktool","stdout") }, onStderrLine = { line -> emit("WARN","apktool_stderr",line,null,null,"apktool","stderr") })
             }
             // Move apktool outputs into canonical locations
             // Apktool output contains AndroidManifest.xml, res/, assets/, lib/, smali/, smali_classes2/...
@@ -208,9 +218,10 @@ object Pipeline {
                 apktoolOk = false
                 warnings.add("Apktool failed: ${apktoolResult.stderr.take(500)}")
                 failedStages.add("apktool")
-            } else {
+                state.markStageFailed("apktool", apktoolResult.stderr.take(200))
+            } else if (apktoolResult != null) {
                 completedStages.add("apktool")
-                state.markCompleted("apktool")
+                state.markStageCompleted("apktool")
             }
 
             // Copy manifest
@@ -247,6 +258,7 @@ object Pipeline {
             } else {
                 skippedStages.add("native")
                 intentionalSkippedStages.add("native")
+                state.markStageSkipped("native", "--no-native flag (intentional)", true)
                 skippedReasons["native"] = "--no-native flag (intentional)"
             }
 
@@ -266,6 +278,7 @@ object Pipeline {
             } else {
                 skippedStages.add("smali")
                 intentionalSkippedStages.add("smali")
+                state.markStageSkipped("smali", "--no-smali flag (intentional)", true)
                 skippedReasons["smali"] = "--no-smali flag (intentional)"
             }
 
@@ -305,15 +318,17 @@ object Pipeline {
             // Java decompilation
             if (!opts.noSource && jadx != null) {
                 if (!state.isCompleted("jadx")) {
+                    state.markStageStarted("jadx")
                     val jadxOut = tempDir.resolve("jadx-out")
                     val inputForJadx = apk.toFile() // jadx can take apk
-                    val jr = JadxRunner.decompile(jadx.path, inputForJadx, jadxOut.toFile(), log)
+                    val jr = JadxRunner.decompile(jadx.path, inputForJadx, jadxOut.toFile(), log, onStdoutLine = { line -> emit("INFO","jadx_stdout",line,null,null,"jadx","stdout") }, onStderrLine = { line -> emit("WARN","jadx_stderr",line,null,null,"jadx","stderr") })
                     if (jr.exitCode != 0) {
                         warnings.add("JADX failed or partial: ${jr.stderr.take(300)}")
                         failedStages.add("jadx")
+                        state.markStageFailed("jadx", jr.stderr.take(200))
                     } else {
                         completedStages.add("jadx")
-                        state.markCompleted("jadx")
+                        state.markStageCompleted("jadx")
                     }
                     // copy output
                     if (jadxOut.exists()) copyDir(jadxOut.toFile(), target.resolve("source/java").toFile())
@@ -322,9 +337,11 @@ object Pipeline {
                 warnings.add("jadx not found; skipping Java decompilation")
                 skippedStages.add("jadx")
                 skippedReasons["jadx"] = "jadx not found"
+                state.markStageSkipped("jadx", "jadx not found", false)
             } else if (opts.noSource) {
                 skippedStages.add("jadx")
                 intentionalSkippedStages.add("jadx")
+                state.markStageSkipped("jadx", "--no-source flag (intentional)", true)
                 skippedReasons["jadx"] = "--no-source flag (intentional)"
             }
 
@@ -506,22 +523,22 @@ object Pipeline {
             tempDir.toFile().deleteRecursively()
 
             // final summary
-            emit("INFO", "summary", "UniTime reconstruction complete.")
-            emit("INFO", "summary", "Output: $target")
-            emit("INFO", "summary", "Status: $status")
-            emit("INFO", "summary", "DEX files: ${dexFiles.size}")
-            emit("INFO", "summary", "Classes (approx): ${classIndex.size}")
-            emit("INFO", "summary", "Resources: ${resIndex.size}")
-            emit("INFO", "summary", "Native libs: ${nativeLibs.size}")
-            if (warnings.isNotEmpty()) emit("WARN", "summary", "Warnings: ${warnings.size}")
+            emit("INFO", "summary", "UniTime reconstruction complete.", null, null, null, null)
+            emit("INFO", "summary", "Output: $target", null, null, null, null)
+            emit("INFO", "summary", "Status: $status", null, null, null, null)
+            emit("INFO", "summary", "DEX files: ${dexFiles.size}", null, null, null, null)
+            emit("INFO", "summary", "Classes (approx): ${classIndex.size}", null, null, null, null)
+            emit("INFO", "summary", "Resources: ${resIndex.size}", null, null, null, null)
+            emit("INFO", "summary", "Native libs: ${nativeLibs.size}", null, null, null, null)
+            if (warnings.isNotEmpty()) emit("WARN", "summary", "Warnings: ${warnings.size}", null, null, null, null)
 
             if (failedStages.isNotEmpty()) exitCode = 6
         } catch (e: UnitimeError) {
-            emit("ERROR", "error", e.message ?: "unknown")
+            emit("ERROR", "error", e.message ?: "unknown", e::class.simpleName, e.message, null, null)
             exitCode = e.exitCode
             status = "failed"
         } catch (e: Exception) {
-            emit("ERROR", "error", e.message ?: "unknown")
+            emit("ERROR", "error", e.message ?: "unknown", e::class.simpleName, e.message, null, null)
             e.printStackTrace()
             exitCode = 1
             status = "failed"
