@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve script directory
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JAR="$DIR/build/libs/unitime.jar"
+
+# Allow override
+if [[ -n "${UNITIME_JAR:-}" ]]; then JAR="$UNITIME_JAR"; fi
+
+# Find Java
+if [[ -z "${JAVA_HOME:-}" ]]; then
+  if command -v java >/dev/null 2>&1; then
+    JAVA_CMD="java"
+  else
+    echo "Java runtime not found. Set JAVA_HOME." >&2
+    exit 4
+  fi
+else
+  JAVA_CMD="$JAVA_HOME/bin/java"
+fi
+
+if [[ ! -f "$JAR" ]]; then
+  echo "unitime.jar not found at $JAR. Build with ./gradlew shadowJar." >&2
+  exit 4
+fi
+
+exec "$JAVA_CMD" -jar "$JAR" "$@"

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "external_directory": {
+      "/home/syamsul_kece/Documents/Projects/unitime-test/**": "allow"
+    },
+    "edit": {
+      "/home/syamsul_kece/Documents/Projects/unitime-test/**": "deny"
+    }
+  }
+}
