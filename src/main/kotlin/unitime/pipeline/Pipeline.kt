@@ -80,11 +80,23 @@ object Pipeline {
         val warnings = mutableListOf<String>()
         val completedStages = mutableListOf<String>()
         val failedStages = mutableListOf<String>()
+        val skippedStages = mutableListOf<String>()
+        val intentionalSkippedStages = mutableListOf<String>()
+        val skippedReasons = mutableMapOf<String, String>()
         val startedAt = Instant.now().toString()
         var exitCode = 0
         var outputRoot: Path? = null
         var status = "complete"
         var shutdownHook: Thread? = null
+        val esc: (String) -> String = { m -> m.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") }
+        val emit: (String, String, String) -> Unit = { level, event, msg ->
+            if (opts.jsonLog) {
+                println("""{"timestamp":"${Instant.now()}","level":"$level","event":"$event","message":"${esc(msg)}"}""")
+            } else if (!opts.quiet) {
+                if (level == "ERROR") System.err.println(msg) else println(msg)
+            }
+        }
+        val log: (String) -> Unit = { msg -> emit("INFO", "stage", msg) }
 
         try {
             val config = ConfigLoader.load(opts.config)
@@ -150,7 +162,7 @@ object Pipeline {
             }
 
             val tempDir = WorkspaceManager.tempDir(opts.tempDir)
-            val log: (String) -> Unit = { msg -> if (!opts.quiet) println(msg) }
+
 
             // copy original apk
             val originalApk = target.resolve("original").resolve(apk.fileName.toString())
@@ -225,11 +237,17 @@ object Pipeline {
             }
 
             // Copy native libs
-            val decodedLib = decodedRoot.resolve("lib")
-            if (decodedLib.exists()) {
-                copyDir(decodedLib.toFile(), target.resolve("native/lib").toFile())
-            } else if (target.resolve("original/extracted/lib").exists()) {
-                copyDir(target.resolve("original/extracted/lib").toFile(), target.resolve("native/lib").toFile())
+            if (!opts.noNative) {
+                val decodedLib = decodedRoot.resolve("lib")
+                if (decodedLib.exists()) {
+                    copyDir(decodedLib.toFile(), target.resolve("native/lib").toFile())
+                } else if (target.resolve("original/extracted/lib").exists()) {
+                    copyDir(target.resolve("original/extracted/lib").toFile(), target.resolve("native/lib").toFile())
+                }
+            } else {
+                skippedStages.add("native")
+                intentionalSkippedStages.add("native")
+                skippedReasons["native"] = "--no-native flag (intentional)"
             }
 
             // Smali: apktool outputs smali, smali_classes2, ...
@@ -245,6 +263,10 @@ object Pipeline {
                     dest.toFile().mkdirs()
                     copyDir(sd, dest.toFile())
                 }
+            } else {
+                skippedStages.add("smali")
+                intentionalSkippedStages.add("smali")
+                skippedReasons["smali"] = "--no-smali flag (intentional)"
             }
 
             // Parse manifest
@@ -254,10 +276,10 @@ object Pipeline {
             var manifestMeta = manifestMeta0
             if (apktoolYml.exists()) {
                 val txt = apktoolYml.readText()
-                val vc = Regex("versionCode:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim()
-                val vn = Regex("versionName:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim()
-                val minSdk = Regex("minSdkVersion:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim()
-                val targetSdk = Regex("targetSdkVersion:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim()
+                val vc = unitime.util.YamlScalars.normalize(Regex("versionCode:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim())
+                val vn = unitime.util.YamlScalars.normalize(Regex("versionName:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim())
+                val minSdk = unitime.util.YamlScalars.normalize(Regex("minSdkVersion:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim())
+                val targetSdk = unitime.util.YamlScalars.normalize(Regex("targetSdkVersion:\\s*(.+)").find(txt)?.groupValues?.get(1)?.trim())
                 manifestMeta = manifestMeta0.copy(
                     versionCode = manifestMeta0.versionCode ?: vc,
                     versionName = manifestMeta0.versionName ?: vn,
@@ -298,6 +320,12 @@ object Pipeline {
                 }
             } else if (!opts.noSource && jadx == null) {
                 warnings.add("jadx not found; skipping Java decompilation")
+                skippedStages.add("jadx")
+                skippedReasons["jadx"] = "jadx not found"
+            } else if (opts.noSource) {
+                skippedStages.add("jadx")
+                intentionalSkippedStages.add("jadx")
+                skippedReasons["jadx"] = "--no-source flag (intentional)"
             }
 
             // Metadata files
@@ -403,6 +431,10 @@ object Pipeline {
             target.resolve("analysis/ai_context.json").writeText(json.encodeToString(AiContext.serializer(), aiCtx))
 
             // project.json
+            val manifestExists = target.resolve("manifest/AndroidManifest.xml").toFile().exists()
+            val degradedSkipped = skippedStages.filter { it !in intentionalSkippedStages }
+            status = if (!manifestExists) "failed" else if (failedStages.isNotEmpty() || degradedSkipped.isNotEmpty() || warnings.isNotEmpty()) "partial" else "complete"
+
             val projectDescriptor = ProjectDescriptor(
                 unitimeVersion = Version.value,
                 projectName = name,
@@ -414,7 +446,7 @@ object Pipeline {
                 targetSdk = manifestMeta.targetSdk,
                 createdAt = Instant.now().toString(),
                 tools = mapOf("apktool" to apktool.version, "jadx" to jadx?.version),
-                status = if (failedStages.isEmpty() && warnings.isEmpty()) "complete" else "partial",
+                status = status,
                 directories = mapOf(
                     "source" to "source/java",
                     "smali" to "smali",
@@ -434,14 +466,27 @@ object Pipeline {
             // We'll instead write a manual JSON string.
             writeProjectJson(target, projectDescriptor, apk, apkSha)
 
+            // Analysis availability metadata
+            val avail = mutableMapOf<String, String>()
+            avail["sourceJava"] = if (target.resolve("source/java").toFile().walkTopDown().any { it.isFile }) "available" else "unavailable"
+            avail["classIndex"] = if (classIndex.isNotEmpty()) "available" else "empty"
+            avail["methodIndex"] = if (methodIndex.isNotEmpty()) "available" else "empty"
+            avail["fieldIndex"] = if (fieldIndex.isNotEmpty()) "available" else "empty"
+            avail["dependency"] = if (classIndex.isNotEmpty()) "available" else "skipped_no_classes"
+            avail["jadx"] = if (jadx != null) "available" else "unavailable"
+            target.resolve("metadata/analysis_availability.json").writeText(json.encodeToString(avail))
+
             // reconstruction status
-            if (failedStages.isNotEmpty()) status = "partial"
+            status = unitime.util.ReconstructionStatusClassifier.classify(
+                target.resolve("manifest/AndroidManifest.xml").toFile().exists(),
+                failedStages, skippedStages, intentionalSkippedStages, warnings)
             val recon = ReconstructionStatus(
                 status = status,
                 startedAt = startedAt,
                 completedAt = Instant.now().toString(),
                 completedStages = completedStages,
                 failedStages = failedStages,
+                skippedStages = skippedStages,
                 warnings = warnings,
             )
             target.resolve("metadata/reconstruction.json").writeText(json.encodeToString(ReconstructionStatus.serializer(), recon))
@@ -455,27 +500,28 @@ object Pipeline {
             // state update
             for (s in completedStages) state.markCompleted(s)
             for (s in failedStages) state.markFailed(s)
+            for (s in skippedStages) state.markSkipped(s, skippedReasons[s] ?: "unknown", s in intentionalSkippedStages)
 
             // cleanup temp
             tempDir.toFile().deleteRecursively()
 
             // final summary
-            println("UniTime reconstruction complete.")
-            println("Output: $target")
-            println("Status: $status")
-            println("DEX files: ${dexFiles.size}")
-            println("Classes (approx): ${classIndex.size}")
-            println("Resources: ${resIndex.size}")
-            println("Native libs: ${nativeLibs.size}")
-            if (warnings.isNotEmpty()) println("Warnings: ${warnings.size}")
+            emit("INFO", "summary", "UniTime reconstruction complete.")
+            emit("INFO", "summary", "Output: $target")
+            emit("INFO", "summary", "Status: $status")
+            emit("INFO", "summary", "DEX files: ${dexFiles.size}")
+            emit("INFO", "summary", "Classes (approx): ${classIndex.size}")
+            emit("INFO", "summary", "Resources: ${resIndex.size}")
+            emit("INFO", "summary", "Native libs: ${nativeLibs.size}")
+            if (warnings.isNotEmpty()) emit("WARN", "summary", "Warnings: ${warnings.size}")
 
             if (failedStages.isNotEmpty()) exitCode = 6
         } catch (e: UnitimeError) {
-            System.err.println("Error: ${e.message}")
+            emit("ERROR", "error", e.message ?: "unknown")
             exitCode = e.exitCode
             status = "failed"
         } catch (e: Exception) {
-            System.err.println("Unexpected error: ${e.message}")
+            emit("ERROR", "error", e.message ?: "unknown")
             e.printStackTrace()
             exitCode = 1
             status = "failed"

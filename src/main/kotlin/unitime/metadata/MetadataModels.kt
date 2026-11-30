@@ -69,6 +69,7 @@ data class ReconstructionStatus(
     val completedAt: String? = null,
     val completedStages: List<String> = emptyList(),
     val failedStages: List<String> = emptyList(),
+    val skippedStages: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
 )
 
